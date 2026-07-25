@@ -1,0 +1,362 @@
+using System.Text;
+using Unity.Collections;
+using Unity.Mathematics;
+using UnityEngine;
+using UnityEngine.Audio;
+
+namespace SapTest.Editor {
+
+// Offline verification of the FM synth.
+//
+// The synth is driven through a manual control context, so the entire signal
+// path (message -> pipe -> voice allocation -> Burst rendering) can be rendered
+// faster than realtime and measured, instead of having to be listened to.
+
+public static class FmSynthOfflineTest
+{
+    const int SampleRate = 48000;
+    const int BufferSize = 256;
+
+    // Entry point, invoked from the command line.
+    public static string RunAll()
+    {
+        var log = new StringBuilder();
+
+        TestEnvelopeAndSilence(log);
+        TestSampleAccurateStart(log);
+        TestCarrierFrequency(log);
+        TestFeedbackBrightness(log);
+        TestVoiceStealing(log);
+        TestVoiceCancellation(log);
+        TestSequencerTiming(log);
+
+        return log.ToString();
+    }
+
+    // Tests
+
+    // A note must sound for its gate plus release, then leave exact silence.
+    static void TestEnvelopeAndSilence(StringBuilder log)
+    {
+        var note = FmNote.Default;
+        note.frequency = 440.0f;
+        note.duration = 0.2f;
+        note.carrier.release = 0.1f;
+        note.startSample = 0;
+
+        var render = Render(4, Seconds(0.4f), ScheduleOnce(note), out _);
+
+        var during = Rms(render, 0, Seconds(0.29f));
+        var after = Peak(render, Seconds(0.31f), Seconds(0.4f));
+
+        Check(log, "envelope: sounds during gate+release", during > 0.01f, $"rms={during:F4}");
+        Check(log, "envelope: exact silence afterwards", after == 0.0f, $"peak={after:E2}");
+    }
+
+    // A note scheduled at a position that is not a buffer boundary must start on
+    // exactly that sample.
+    static void TestSampleAccurateStart(StringBuilder log)
+    {
+        const long start = 1000; // Deliberately mid-buffer (3 * 256 + 232)
+
+        var note = FmNote.Default;
+        note.frequency = 440.0f;
+        note.carrier.attack = 0.0f; // Rise immediately so the onset is detectable
+        note.startSample = start;
+
+        var render = Render(4, Seconds(0.4f), ScheduleOnce(note), out _);
+
+        // Nothing at all may leak into the buffers preceding the note, which is
+        // what would happen if it were quantized to a buffer boundary.
+        var before = Peak(render, 0, (int)start);
+
+        // The waveform starts at phase zero, so the sample exactly at the start
+        // position is legitimately 0.0 and the onset shows up one sample later.
+        var first = FirstNonZero(render);
+
+        Check(log, "timing: silent until the scheduled sample", before == 0.0f,
+              $"peak before={before:E2}");
+        Check(log, "timing: starts on the scheduled sample", first - start <= 1,
+              $"expected={start} onset={first}");
+    }
+
+    // With modulation disabled the carrier must be a plain sine at the note
+    // frequency.
+    static void TestCarrierFrequency(StringBuilder log)
+    {
+        var note = Sustained(440.0f);
+        note.modulationIndex = 0.0f;
+
+        var render = Render(4, Seconds(0.5f), ScheduleOnce(note), out _);
+
+        // Measure across the sustain portion only.
+        var from = Seconds(0.1f);
+        var to = Seconds(0.4f);
+        var frequency = EstimateFrequency(render, from, to);
+
+        Check(log, "pitch: carrier matches the note frequency",
+              math.abs(frequency - 440.0f) < 5.0f, $"measured={frequency:F1}Hz");
+    }
+
+    // Modulator feedback must add harmonics, i.e. make the tone brighter.
+    static void TestFeedbackBrightness(StringBuilder log)
+    {
+        var plain = Sustained(220.0f);
+        plain.modulationIndex = 1.0f;
+        plain.feedback = 0.0f;
+
+        var fed = plain;
+        fed.feedback = 4.0f;
+
+        var from = Seconds(0.1f);
+        var to = Seconds(0.4f);
+
+        var a = Brightness(Render(4, Seconds(0.5f), ScheduleOnce(plain), out _), from, to);
+        var b = Brightness(Render(4, Seconds(0.5f), ScheduleOnce(fed), out _), from, to);
+
+        Check(log, "feedback: adds harmonics", b > a * 1.2f,
+              $"brightness {a:F3} -> {b:F3}");
+    }
+
+    // With every voice busy, an equally important note steals one.
+    static void TestVoiceStealing(StringBuilder log)
+    {
+        var note = Sustained(440.0f);
+
+        var render = Render(2, Seconds(0.5f), (synth, position) =>
+        {
+            if (position != 0) return;
+            for (var i = 0; i < 3; i++)
+            {
+                var n = note;
+                n.frequency = 220.0f * (i + 1);
+                n.startSample = 0;
+                synth.Schedule(n);
+            }
+        }, out var status);
+
+        Check(log, "polyphony: third note steals a voice", status.stolenNotes == 1,
+              $"stolen={status.stolenNotes} cancelled={status.cancelledNotes}");
+        Check(log, "polyphony: still produces output", Rms(render, Seconds(0.1f), Seconds(0.4f)) > 0.01f,
+              "");
+    }
+
+    // A note less important than everything playing is dropped instead.
+    static void TestVoiceCancellation(StringBuilder log)
+    {
+        var render = Render(1, Seconds(0.5f), (synth, position) =>
+        {
+            if (position != 0) return;
+
+            var important = Sustained(440.0f);
+            important.priority = 5;
+            important.startSample = 0;
+            synth.Schedule(important);
+
+            var unimportant = Sustained(880.0f);
+            unimportant.priority = 0;
+            unimportant.startSample = Seconds(0.1f);
+            synth.Schedule(unimportant);
+        }, out var status);
+
+        Check(log, "priority: lower priority note is cancelled",
+              status.cancelledNotes == 1 && status.stolenNotes == 0,
+              $"stolen={status.stolenNotes} cancelled={status.cancelledNotes}");
+
+        // The surviving note must be the 440Hz one.
+        var frequency = EstimateFrequency(render, Seconds(0.2f), Seconds(0.4f));
+        Check(log, "priority: the important note keeps playing",
+              math.abs(frequency - 440.0f) < 10.0f, $"measured={frequency:F1}Hz");
+    }
+
+    // Drives the real sequencer against the offline clock and checks that steps
+    // land on exact sample positions rather than being quantized to buffers.
+    static void TestSequencerTiming(StringBuilder log)
+    {
+        const float bpm = 120.0f;
+        var lookahead = Seconds(0.1f);
+
+        // A sixteenth note at 120 BPM is 60/120/4 s exactly.
+        var expected = (long)(60.0 / bpm / 4.0 * SampleRate);
+
+        var sequencer = new StepSequencer { Bpm = bpm };
+        for (var step = 0; step < StepSequencer.StepCount; step++)
+            sequencer.SetCell(step, 0, StepSequencer.Cell.On);
+
+        // Short blips, so each onset is separated by clear silence.
+        var template = FmNote.Default;
+        template.modulationIndex = 0.0f;
+        template.duration = 0.01f;
+        template.carrier = new FmEnvelope
+          { attack = 0.0f, decay = 0.0f, sustain = 1.0f, release = 0.002f };
+
+        var notes = new System.Collections.Generic.List<FmNote>();
+        sequencer.Play(0, lookahead);
+
+        var render = Render(8, Seconds(2.0f), (synth, position) =>
+        {
+            notes.Clear();
+            sequencer.Schedule(position, lookahead, SampleRate, template, notes);
+            foreach (var note in notes) synth.Schedule(note);
+        }, out var status);
+
+        var onsets = FindOnsets(render);
+
+        var worst = 0L;
+        for (var i = 1; i < onsets.Count; i++)
+            worst = math.max(worst, math.abs(onsets[i] - onsets[i - 1] - expected));
+
+        Check(log, "sequencer: enough steps played", onsets.Count >= 15,
+              $"onsets={onsets.Count}");
+        Check(log, "sequencer: step interval is sample exact", onsets.Count >= 15 && worst == 0,
+              $"expected={expected} worst error={worst} samples");
+        Check(log, "sequencer: nothing dropped", status.droppedNotes == 0,
+              $"dropped={status.droppedNotes}");
+    }
+
+    // Rendering
+
+    // Renders the synth offline through a manual control context. schedule is
+    // called once per mix cycle with that cycle's sample position, mirroring how
+    // the sequencer schedules ahead at runtime.
+    static float[] Render(int maxVoices, int totalFrames,
+                          System.Action<FmSynth, long> schedule,
+                          out FmSynthStatus status)
+    {
+        var format = new AudioFormat(AudioSpeakerMode.Mono, SampleRate, BufferSize);
+        var manual = ControlContext.CreateManualControlContext(format);
+        var buffer = new NativeArray<float>(BufferSize, Allocator.Persistent);
+        var output = new float[totalFrames];
+        var synth = new FmSynth(manual.context, SampleRate, maxVoices);
+
+        status = default;
+
+        try
+        {
+            for (var position = 0L; position < totalFrames; position += BufferSize)
+            {
+                schedule(synth, position);
+
+                // Submits queued commands so the audio side can see them.
+                manual.Update();
+
+                var context = manual.BeginMix((ulong)position);
+                if (!context.HasValue) continue;
+
+                manual.EndMix(new ChannelBuffer(buffer, 1));
+
+                var count = math.min(BufferSize, totalFrames - (int)position);
+                NativeArray<float>.Copy(buffer, 0, output, (int)position, count);
+            }
+
+            manual.Update();
+            status = synth.GetStatus();
+        }
+        finally
+        {
+            synth.Dispose();
+            manual.Update();
+            buffer.Dispose();
+            manual.Dispose();
+        }
+
+        return output;
+    }
+
+    // Helpers
+
+    static int Seconds(float t) => (int)(t * SampleRate);
+
+    // A note that holds a flat sustain, so measurements are taken on a steady
+    // signal. Modulation is off by default, making it a pure sine whose pitch
+    // the zero crossing estimate can read reliably.
+    static FmNote Sustained(float frequency)
+    {
+        var note = FmNote.Default;
+        note.frequency = frequency;
+        note.duration = 1.0f;
+        note.modulationIndex = 0.0f;
+        note.carrier = new FmEnvelope
+          { attack = 0.005f, decay = 0.0f, sustain = 1.0f, release = 0.01f };
+        note.modulator = new FmEnvelope
+          { attack = 0.005f, decay = 0.0f, sustain = 1.0f, release = 0.01f };
+        return note;
+    }
+
+    static System.Action<FmSynth, long> ScheduleOnce(FmNote note)
+      => (synth, position) => { if (position == 0) synth.Schedule(note); };
+
+    static float Rms(float[] data, int from, int to)
+    {
+        var sum = 0.0;
+        for (var i = from; i < to; i++) sum += data[i] * data[i];
+        return math.sqrt((float)(sum / math.max(1, to - from)));
+    }
+
+    static float Peak(float[] data, int from, int to)
+    {
+        var peak = 0.0f;
+        for (var i = from; i < to; i++) peak = math.max(peak, math.abs(data[i]));
+        return peak;
+    }
+
+    // Start position of each burst of sound. A new onset only counts after a run
+    // of near-silence, so the zero crossings inside a tone are not mistaken for
+    // note boundaries.
+    static System.Collections.Generic.List<long> FindOnsets(float[] data)
+    {
+        const int SilenceRun = 64;
+        const float Threshold = 1e-4f;
+
+        var onsets = new System.Collections.Generic.List<long>();
+        var silentFor = SilenceRun; // Treat the very beginning as silence
+
+        for (var i = 0; i < data.Length; i++)
+        {
+            if (math.abs(data[i]) <= Threshold) { silentFor++; continue; }
+
+            if (silentFor >= SilenceRun) onsets.Add(i);
+            silentFor = 0;
+        }
+
+        return onsets;
+    }
+
+    static long FirstNonZero(float[] data)
+    {
+        for (var i = 0; i < data.Length; i++) if (data[i] != 0.0f) return i;
+        return -1;
+    }
+
+    // Fundamental estimate from the zero crossing rate. Adequate here because
+    // the test signals are simple and steady.
+    static float EstimateFrequency(float[] data, int from, int to)
+    {
+        var crossings = 0;
+        for (var i = from + 1; i < to; i++)
+            if ((data[i - 1] < 0.0f) != (data[i] < 0.0f)) crossings++;
+        return crossings * 0.5f * SampleRate / math.max(1, to - from);
+    }
+
+    // Ratio of the first difference energy to the signal energy: a cheap proxy
+    // for spectral centroid, i.e. how bright the tone is.
+    static float Brightness(float[] data, int from, int to)
+    {
+        var signal = Rms(data, from, to);
+        if (signal <= 0.0f) return 0.0f;
+
+        var sum = 0.0;
+        for (var i = from + 1; i < to; i++)
+        {
+            var d = data[i] - data[i - 1];
+            sum += d * d;
+        }
+
+        return math.sqrt((float)(sum / math.max(1, to - from - 1))) / signal;
+    }
+
+    static void Check(StringBuilder log, string name, bool passed, string detail)
+      => log.AppendLine($"{(passed ? "PASS" : "FAIL")}  {name}  {detail}");
+}
+
+} // namespace SapTest.Editor
