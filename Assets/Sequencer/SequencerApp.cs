@@ -10,7 +10,7 @@ namespace SapTest {
 // keep it, so the patch is held here and stamped into every note event as it is
 // scheduled.
 
-[RequireComponent(typeof(UIDocument))]
+[RequireComponent(typeof(PanelRenderer))]
 public sealed class SequencerApp : MonoBehaviour
 {
     [field:SerializeField, Range(1, 32)]
@@ -53,14 +53,30 @@ public sealed class SequencerApp : MonoBehaviour
 
     // MonoBehaviour implementation
 
-    void Start()
+    // Built before OnEnable, because the UI reload callback can fire as soon as
+    // the callback is registered and it reads both of these.
+    void Awake()
     {
         Sequencer = new StepSequencer();
         Synth = new FmSynth(MaxVoices);
 
         SeedPattern();
+    }
 
-        _ui = new SequencerUI(GetComponent<UIDocument>().rootVisualElement, this);
+    // PanelRenderer does not expose its root element as a property; it hands it
+    // over through this callback, which also fires again on a live reload.
+    void OnEnable()
+      => GetComponent<PanelRenderer>().RegisterUIReloadCallback(OnUIReload);
+
+    void OnDisable()
+      => GetComponent<PanelRenderer>().UnregisterUIReloadCallback(OnUIReload);
+
+    void OnUIReload(PanelRenderer renderer, VisualElement rootElement)
+    {
+        // Drop the previous tree, so a reload rebuilds rather than stacking a
+        // second copy on top.
+        _ui?.Root.RemoveFromHierarchy();
+        _ui = new SequencerUI(rootElement, this);
     }
 
     void Update()
@@ -75,7 +91,9 @@ public sealed class SequencerApp : MonoBehaviour
         foreach (var note in _pending) Synth.Schedule(note);
 
         Status = Synth.GetStatus();
-        _ui.Refresh();
+
+        // The UI only exists once the reload callback has handed us a root.
+        _ui?.Refresh();
     }
 
     void OnDestroy() => Synth?.Dispose();

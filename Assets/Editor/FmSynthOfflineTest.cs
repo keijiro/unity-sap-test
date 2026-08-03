@@ -25,6 +25,8 @@ public static class FmSynthOfflineTest
         TestEnvelopeAndSilence(log);
         TestSampleAccurateStart(log);
         TestCarrierFrequency(log);
+        TestSustainLevel(log);
+        TestModulatorSustain(log);
         TestFeedbackBrightness(log);
         TestVoiceStealing(log);
         TestVoiceCancellation(log);
@@ -96,6 +98,46 @@ public static class FmSynthOfflineTest
 
         Check(log, "pitch: carrier matches the note frequency",
               math.abs(frequency - 440.0f) < 5.0f, $"measured={frequency:F1}Hz");
+    }
+
+    // The carrier sustain level must scale the held part of the note.
+    static void TestSustainLevel(StringBuilder log)
+    {
+        var full = Sustained(440.0f);
+        full.velocity = 0.1f; // Quiet enough that the output soft clip stays linear
+
+        var half = full;
+        half.carrier.sustain = 0.5f;
+
+        var from = Seconds(0.1f);
+        var to = Seconds(0.4f);
+
+        var a = Rms(Render(4, Seconds(0.5f), ScheduleOnce(full), out _), from, to);
+        var b = Rms(Render(4, Seconds(0.5f), ScheduleOnce(half), out _), from, to);
+
+        Check(log, "envelope: sustain scales the held level",
+              math.abs(b / a - 0.5f) < 0.01f, $"ratio={b / a:F4}");
+    }
+
+    // The modulator envelope must gate the modulation depth, which is where the
+    // timbre of a two operator patch comes from.
+    static void TestModulatorSustain(StringBuilder log)
+    {
+        var bright = Sustained(220.0f);
+        bright.modulationIndex = 4.0f;
+        bright.modulator.sustain = 1.0f;
+
+        var plain = bright;
+        plain.modulator.sustain = 0.0f;
+
+        var from = Seconds(0.1f);
+        var to = Seconds(0.4f);
+
+        var a = Brightness(Render(4, Seconds(0.5f), ScheduleOnce(bright), out _), from, to);
+        var b = Brightness(Render(4, Seconds(0.5f), ScheduleOnce(plain), out _), from, to);
+
+        Check(log, "modulator envelope: sustain gates the modulation depth",
+              a > b * 1.5f, $"brightness {b:F3} (sustain 0) -> {a:F3} (sustain 1)");
     }
 
     // Modulator feedback must add harmonics, i.e. make the tone brighter.
