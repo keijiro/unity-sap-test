@@ -44,7 +44,7 @@ struct FmVoice
     public void Render(NativeArray<float> mono, int frameCount, long bufferStart, float sampleRate)
     {
         var dt = 1.0f / sampleRate;
-        var carrierIncrement = note.frequency * note.carrierRatio * dt;
+        var carrierIncrement = note.frequency * dt; // The carrier is always 1:1
         var modulatorIncrement = note.frequency * note.modulatorRatio * dt;
         var total = note.TotalDuration;
 
@@ -62,10 +62,10 @@ struct FmVoice
                                note.feedback * (_feedback1 + _feedback2) * 0.5f);
             (_feedback2, _feedback1) = (_feedback1, mod);
 
-            var index = note.modulationIndex * note.modulator.Level(time, note.duration);
-            var level = note.velocity * note.carrier.Level(time, note.duration);
+            var index = note.modulationIndex * note.ModulatorLevel(time);
+            var amplitude = note.level * note.CarrierLevel(time);
 
-            mono[frame] += math.sin(TwoPi * _carrierPhase + mod * index) * level;
+            mono[frame] += math.sin(TwoPi * _carrierPhase + mod * index) * amplitude;
 
             _carrierPhase = math.frac(_carrierPhase + carrierIncrement);
             _modulatorPhase = math.frac(_modulatorPhase + modulatorIncrement);

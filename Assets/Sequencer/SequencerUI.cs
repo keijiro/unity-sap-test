@@ -124,44 +124,28 @@ sealed class SequencerUI
         panel.style.flexShrink = 0;
         panel.style.marginBottom = 8;
 
-        panel.Add(Group("Operators",
-          SliderRow("Car ratio", 0.5f, 8.0f,
-                    () => _app.Patch.carrierRatio, v => _app.Patch.carrierRatio = v, "F2"),
-          SliderRow("Mod ratio", 0.5f, 8.0f,
+        // Everything that colours the tone. The modulation depth decays away on
+        // its own, so this row is entirely the modulator's business.
+        panel.Add(Group("Modulator",
+          SliderRow("Ratio", 0.5f, 8.0f,
                     () => _app.Patch.modulatorRatio, v => _app.Patch.modulatorRatio = v, "F2"),
-          SliderRow("Mod index", 0.0f, 12.0f,
+          SliderRow("Index", 0.0f, 12.0f,
                     () => _app.Patch.modulationIndex, v => _app.Patch.modulationIndex = v, "F2"),
           SliderRow("Feedback", 0.0f, 8.0f,
-                    () => _app.Patch.feedback, v => _app.Patch.feedback = v, "F2")));
-
-        // Shapes the output level.
-        panel.Add(Group("Carrier env",
-          SliderRow("Attack", 0.0f, 0.5f,
-                    () => _app.Patch.carrier.attack, v => _app.Patch.carrier.attack = v, "F3"),
+                    () => _app.Patch.feedback, v => _app.Patch.feedback = v, "F2"),
           SliderRow("Decay", 0.0f, 1.0f,
-                    () => _app.Patch.carrier.decay, v => _app.Patch.carrier.decay = v, "F3"),
-          SliderRow("Sustain", 0.0f, 1.0f,
-                    () => _app.Patch.carrier.sustain, v => _app.Patch.carrier.sustain = v, "F2"),
-          // Also decides how long a note holds on to its voice, so it feeds
-          // straight into the stealing behaviour.
-          SliderRow("Release", MinRelease, 2.0f,
-                    () => _app.Patch.carrier.release, v => _app.Patch.carrier.release = v, "F3")));
+                    () => _app.Patch.modulatorDecay, v => _app.Patch.modulatorDecay = v, "F3")));
 
-        // Shapes the modulation depth, which is where most of the FM character
-        // comes from.
-        panel.Add(Group("Mod env",
-          SliderRow("Attack", 0.0f, 0.5f,
-                    () => _app.Patch.modulator.attack, v => _app.Patch.modulator.attack = v, "F3"),
-          SliderRow("Decay", 0.0f, 1.0f,
-                    () => _app.Patch.modulator.decay, v => _app.Patch.modulator.decay = v, "F3"),
-          SliderRow("Sustain", 0.0f, 1.0f,
-                    () => _app.Patch.modulator.sustain, v => _app.Patch.modulator.sustain = v, "F2"),
-          SliderRow("Release", MinRelease, 2.0f,
-                    () => _app.Patch.modulator.release, v => _app.Patch.modulator.release = v, "F3")));
-
+        // How the note itself behaves: the carrier's AR envelope plus level and
+        // gate length. Release also decides how long a note holds on to its
+        // voice, so it feeds straight into the stealing behaviour.
         panel.Add(Group("Note",
-          SliderRow("Velocity", 0.0f, 1.0f,
-                    () => _app.Patch.velocity, v => _app.Patch.velocity = v, "F2"),
+          SliderRow("Attack", 0.0f, 0.5f,
+                    () => _app.Patch.carrierAttack, v => _app.Patch.carrierAttack = v, "F3"),
+          SliderRow("Release", MinRelease, 2.0f,
+                    () => _app.Patch.carrierRelease, v => _app.Patch.carrierRelease = v, "F3"),
+          SliderRow("Level", 0.0f, 1.0f,
+                    () => _app.Patch.level, v => _app.Patch.level = v, "F2"),
           SliderRow("Length", 0.02f, 1.0f,
                     () => _app.Patch.duration, v => _app.Patch.duration = v, "F2")));
 

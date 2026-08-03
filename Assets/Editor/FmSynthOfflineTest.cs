@@ -25,8 +25,8 @@ public static class FmSynthOfflineTest
         TestEnvelopeAndSilence(log);
         TestSampleAccurateStart(log);
         TestCarrierFrequency(log);
-        TestSustainLevel(log);
-        TestModulatorSustain(log);
+        TestCarrierHold(log);
+        TestModulatorDecay(log);
         TestFeedbackBrightness(log);
         TestVoiceStealing(log);
         TestVoiceCancellation(log);
@@ -43,7 +43,7 @@ public static class FmSynthOfflineTest
         var note = FmNote.Default;
         note.frequency = 440.0f;
         note.duration = 0.2f;
-        note.carrier.release = 0.1f;
+        note.carrierRelease = 0.1f;
         note.startSample = 0;
 
         var render = Render(4, Seconds(0.4f), ScheduleOnce(note), out _);
@@ -63,7 +63,7 @@ public static class FmSynthOfflineTest
 
         var note = FmNote.Default;
         note.frequency = 440.0f;
-        note.carrier.attack = 0.0f; // Rise immediately so the onset is detectable
+        note.carrierAttack = 0.0f; // Rise immediately so the onset is detectable
         note.startSample = start;
 
         var render = Render(4, Seconds(0.4f), ScheduleOnce(note), out _);
@@ -100,44 +100,41 @@ public static class FmSynthOfflineTest
               math.abs(frequency - 440.0f) < 5.0f, $"measured={frequency:F1}Hz");
     }
 
-    // The carrier sustain level must scale the held part of the note.
-    static void TestSustainLevel(StringBuilder log)
+    // The carrier holds at full level for the whole gate, so a long note must
+    // not sag between its attack and its release.
+    static void TestCarrierHold(StringBuilder log)
     {
-        var full = Sustained(440.0f);
-        full.velocity = 0.1f; // Quiet enough that the output soft clip stays linear
+        var note = Sustained(440.0f);
+        note.duration = 1.0f;
 
-        var half = full;
-        half.carrier.sustain = 0.5f;
+        var render = Render(4, Seconds(1.0f), ScheduleOnce(note), out _);
 
-        var from = Seconds(0.1f);
-        var to = Seconds(0.4f);
+        var early = Rms(render, Seconds(0.05f), Seconds(0.15f));
+        var late = Rms(render, Seconds(0.8f), Seconds(0.9f));
 
-        var a = Rms(Render(4, Seconds(0.5f), ScheduleOnce(full), out _), from, to);
-        var b = Rms(Render(4, Seconds(0.5f), ScheduleOnce(half), out _), from, to);
-
-        Check(log, "envelope: sustain scales the held level",
-              math.abs(b / a - 0.5f) < 0.01f, $"ratio={b / a:F4}");
+        Check(log, "carrier: holds level for the whole gate",
+              math.abs(late / early - 1.0f) < 0.01f, $"late/early={late / early:F4}");
     }
 
-    // The modulator envelope must gate the modulation depth, which is where the
-    // timbre of a two operator patch comes from.
-    static void TestModulatorSustain(StringBuilder log)
+    // The modulation decays to nothing on its own, so the tail of a long note
+    // must end up a plain sine regardless of the modulation index.
+    static void TestModulatorDecay(StringBuilder log)
     {
-        var bright = Sustained(220.0f);
-        bright.modulationIndex = 4.0f;
-        bright.modulator.sustain = 1.0f;
+        var note = Sustained(220.0f);
+        note.duration = 1.0f;
+        note.modulationIndex = 4.0f;
+        note.modulatorDecay = 0.3f;
 
-        var plain = bright;
-        plain.modulator.sustain = 0.0f;
+        var render = Render(4, Seconds(1.0f), ScheduleOnce(note), out _);
 
-        var from = Seconds(0.1f);
-        var to = Seconds(0.4f);
+        // The decay curve is exponential, so it is most of the way down well
+        // before the decay time is up. Measure the onset just after the attack,
+        // and the tail long after the decay has finished.
+        var early = Brightness(render, Seconds(0.008f), Seconds(0.04f));
+        var late = Brightness(render, Seconds(0.6f), Seconds(0.9f));
 
-        var a = Brightness(Render(4, Seconds(0.5f), ScheduleOnce(bright), out _), from, to);
-        var b = Brightness(Render(4, Seconds(0.5f), ScheduleOnce(plain), out _), from, to);
-
-        Check(log, "modulator envelope: sustain gates the modulation depth",
-              a > b * 1.5f, $"brightness {b:F3} (sustain 0) -> {a:F3} (sustain 1)");
+        Check(log, "modulator: decays away, leaving a plain sine", early > late * 2.0f,
+              $"brightness {early:F3} (onset) -> {late:F3} (tail)");
     }
 
     // Modulator feedback must add harmonics, i.e. make the tone brighter.
@@ -229,8 +226,8 @@ public static class FmSynthOfflineTest
         var template = FmNote.Default;
         template.modulationIndex = 0.0f;
         template.duration = 0.01f;
-        template.carrier = new FmEnvelope
-          { attack = 0.0f, decay = 0.0f, sustain = 1.0f, release = 0.002f };
+        template.carrierAttack = 0.0f;
+        template.carrierRelease = 0.002f;
 
         var notes = new System.Collections.Generic.List<FmNote>();
         sequencer.Play(0, lookahead);
@@ -309,19 +306,22 @@ public static class FmSynthOfflineTest
 
     static int Seconds(float t) => (int)(t * SampleRate);
 
-    // A note that holds a flat sustain, so measurements are taken on a steady
-    // signal. Modulation is off by default, making it a pure sine whose pitch
-    // the zero crossing estimate can read reliably.
+    // A note that holds a flat level, so measurements are taken on a steady
+    // signal. Modulation is off by default, making it a pure sine whose pitch the
+    // zero crossing estimate can read reliably.
     static FmNote Sustained(float frequency)
     {
         var note = FmNote.Default;
         note.frequency = frequency;
         note.duration = 1.0f;
         note.modulationIndex = 0.0f;
-        note.carrier = new FmEnvelope
-          { attack = 0.005f, decay = 0.0f, sustain = 1.0f, release = 0.01f };
-        note.modulator = new FmEnvelope
-          { attack = 0.005f, decay = 0.0f, sustain = 1.0f, release = 0.01f };
+        note.carrierAttack = 0.005f;
+        note.carrierRelease = 0.01f;
+
+        // Far longer than any measurement window, so what modulation there is
+        // stays effectively constant across it.
+        note.modulatorDecay = 20.0f;
+
         return note;
     }
 
