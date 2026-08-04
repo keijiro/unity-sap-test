@@ -290,7 +290,7 @@ sealed class SequencerUI
         name.style.marginLeft = FieldGap;
 
         var field = NumericField(new IntegerField
-          { value = _app.Sequencer.GetStep(step).noteNumber, isDelayed = true });
+          { value = _app.Sequencer.GetStep(step).noteNumber });
 
         field.RegisterValueChangedCallback(e =>
         {
@@ -345,26 +345,42 @@ sealed class SequencerUI
     static T NumericField<T>(T field) where T : VisualElement
     {
         Bare(field);
-        field.style.width = FieldWidth;
         field.style.height = FieldHeight;
         field.style.flexShrink = 0;
         field.style.fontSize = FieldFontSize;
 
-        // The single child is the input element the text actually lives in.
-        foreach (var input in field.Children())
+        // Two children at most: the field's own label, present only when it was
+        // given one, and the input element the text lives in.
+        foreach (var child in field.Children())
         {
-            SetPadding(input, 2.0f);
-            input.style.paddingLeft = 5.0f;
-            input.style.fontSize = FieldFontSize;
+            SetMargin(child, 0.0f);
+            child.style.flexShrink = 0;
+            child.style.fontSize = FieldFontSize;
+
+            if (child is Label caption)
+            {
+                SetPadding(caption, 0.0f);
+                caption.style.width = CaptionWidth;
+                caption.style.minWidth = CaptionWidth;
+                caption.style.color = LabelColor;
+                caption.style.unityTextAlign = TextAnchor.MiddleLeft;
+            }
+            else
+            {
+                SetPadding(child, 2.0f);
+                child.style.paddingLeft = 5.0f;
+                child.style.width = FieldWidth;
+            }
         }
 
         return field;
     }
 
-    // A bare float entry field, used for a step's note length.
+    // A bare float entry field, used for a step's note length. It has no label,
+    // so unlike the captioned fields there is nothing to drag on.
     VisualElement NumberField(System.Func<float> get, System.Action<float> set)
     {
-        var field = NumericField(new FloatField { value = get(), isDelayed = true });
+        var field = NumericField(new FloatField { value = get() });
 
         field.RegisterValueChangedCallback(e => set(e.newValue));
 
@@ -379,26 +395,29 @@ sealed class SequencerUI
 
     // A captioned float entry field, used for the patch parameters.
     //
+    // The caption is the field's own label rather than a separate one next to it.
+    // TextValueField attaches a FieldMouseDragger to its label, so giving the
+    // field a label of its own is what makes the value scrubbable by dragging
+    // across the caption, the way an Inspector field behaves. Note that this only
+    // works while isDelayed is off; with it on the drag produces no change at all.
+    //
     // The parameter is passed as a getter/setter pair rather than a value, so the
     // control can also follow the model when it is changed from elsewhere.
     VisualElement FieldRow(string label, System.Func<float> get, System.Action<float> set)
     {
-        var container = Row();
-        container.style.alignItems = Align.Center;
-        container.style.height = FieldHeight;
-        container.style.marginRight = FieldGap;
-        container.style.marginBottom = 4;
+        var field = NumericField(new FloatField(label) { value = get() });
+        field.style.marginRight = FieldGap;
+        field.style.marginBottom = 4;
 
-        var caption = Bare(new Label(label));
-        caption.style.fontSize = 11;
-        caption.style.color = LabelColor;
-        caption.style.width = CaptionWidth;
-        caption.style.flexShrink = 0;
-        container.Add(caption);
+        field.RegisterValueChangedCallback(e => set(e.newValue));
 
-        container.Add(NumberField(get, set));
+        _syncs.Add(() =>
+        {
+            var current = get();
+            if (field.value != current) field.SetValueWithoutNotify(current);
+        });
 
-        return container;
+        return field;
     }
 
     VisualElement BuildStatus()
@@ -413,7 +432,7 @@ sealed class SequencerUI
         _statusLabel.style.color = LabelColor;
         container.Add(_statusLabel);
 
-        var hint = Bare(new Label("one note per step | note is a MIDI number, length is in steps | enter commits"));
+        var hint = Bare(new Label("one note per step | note is a MIDI number, length is in steps | drag a caption to scrub it"));
         hint.style.fontSize = 11;
         hint.style.color = HintColor;
         hint.style.marginLeft = 16;
