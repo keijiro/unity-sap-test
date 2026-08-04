@@ -215,24 +215,25 @@ public static class FmSynthOfflineTest
         const float bpm = 120.0f;
         var lookahead = Seconds(0.1f);
 
-        // A sixteenth note at 120 BPM is 60/120/4 s exactly.
-        var expected = (long)(60.0 / bpm / 4.0 * SampleRate);
+        // A sixteenth note at 120 BPM is 60/120/4 s exactly. A note of length 1
+        // fills its step exactly, so every other step is left as a rest to leave
+        // the silence the onset detector needs.
+        var expected = (long)(60.0 / bpm / 4.0 * SampleRate) * 2;
 
         var sequencer = new StepSequencer { Bpm = bpm };
-        for (var step = 0; step < StepSequencer.StepCount; step++)
-            sequencer.SetCell(step, 0, StepSequencer.Cell.On);
+        for (var step = 0; step < StepSequencer.StepCount; step += 2)
+            sequencer.SetStep(step, new StepSequencer.Step
+              { active = true, noteNumber = 60, length = 1.0f });
 
-        // Short blips, so each onset is separated by clear silence.
         var template = FmNote.Default;
         template.modulationIndex = 0.0f;
-        template.duration = 0.01f;
         template.carrierAttack = 0.0f;
         template.carrierRelease = 0.002f;
 
         var notes = new System.Collections.Generic.List<FmNote>();
         sequencer.Play(0, lookahead);
 
-        var render = Render(8, Seconds(2.0f), (synth, position) =>
+        var render = Render(8, Seconds(3.0f), (synth, position) =>
         {
             notes.Clear();
             sequencer.Schedule(position, lookahead, SampleRate, template, notes);
@@ -245,9 +246,9 @@ public static class FmSynthOfflineTest
         for (var i = 1; i < onsets.Count; i++)
             worst = math.max(worst, math.abs(onsets[i] - onsets[i - 1] - expected));
 
-        Check(log, "sequencer: enough steps played", onsets.Count >= 15,
+        Check(log, "sequencer: enough steps played", onsets.Count >= 11,
               $"onsets={onsets.Count}");
-        Check(log, "sequencer: step interval is sample exact", onsets.Count >= 15 && worst == 0,
+        Check(log, "sequencer: step interval is sample exact", onsets.Count >= 11 && worst == 0,
               $"expected={expected} worst error={worst} samples");
         Check(log, "sequencer: nothing dropped", status.droppedNotes == 0,
               $"dropped={status.droppedNotes}");

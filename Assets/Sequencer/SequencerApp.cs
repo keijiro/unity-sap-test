@@ -40,14 +40,15 @@ public sealed class SequencerApp : MonoBehaviour
             Sequencer.Play(Synth.CurrentSample, LookaheadSamples);
     }
 
-    // Plays a single note immediately, so that editing the grid gives audible
-    // feedback.
-    public void PlayPreview(int row, bool accent)
+    // Plays one step immediately, so that editing it gives audible feedback.
+    public void PlayPreview(int step)
     {
+        var entry = Sequencer.GetStep(step);
+
         var note = Patch;
         note.startSample = Synth.CurrentSample + LookaheadSamples;
-        note.frequency = StepSequencer.RowFrequency(row);
-        if (accent) note.priority = Patch.priority + 1;
+        note.frequency = StepSequencer.NoteFrequency(entry.noteNumber);
+        note.duration = entry.length * Sequencer.StepSeconds;
         Synth.Schedule(note);
     }
 
@@ -105,13 +106,15 @@ public sealed class SequencerApp : MonoBehaviour
 
     long LookaheadSamples => (long)(Lookahead * Synth.SampleRate);
 
-    // A short arpeggio, so there is something to hear without having to draw a
+    // A short arpeggio, so there is something to hear without having to enter a
     // pattern first.
     void SeedPattern()
     {
-        int[] rows = { 0, 7, 12, 16, 12, 7 };
-        for (var step = 0; step < rows.Length; step++)
-            Sequencer.SetCell(step * 2, rows[step], StepSequencer.Cell.On);
+        int[] notes = { 60, 67, 72, 76, 72, 67 }; // C4 up to E5 and back
+
+        for (var i = 0; i < notes.Length; i++)
+            Sequencer.SetStep(i * 2, new StepSequencer.Step
+              { active = true, noteNumber = notes[i], length = 2.0f });
     }
 }
 

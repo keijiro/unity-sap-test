@@ -3,7 +3,15 @@ using Unity.Mathematics;
 
 namespace SapTest {
 
-// A 16 step grid sequencer spanning two octaves.
+// A 16 step monophonic sequencer.
+//
+// Each step carries one note: whether it sounds, its MIDI note number, and how
+// long it lasts measured in steps. Nothing is entered as a chord, but a note
+// longer than one step overlaps the ones after it, which is what puts any
+// pressure on the synth's voice pool.
+//
+// Neither value is range limited. They are entered as numbers precisely so that
+// values well outside anything musical can be thrown at the synth.
 //
 // Timing is driven entirely by the audio clock: every step is scheduled at an
 // absolute DSP sample position, computed by looking ahead of the current audio
@@ -12,16 +20,18 @@ namespace SapTest {
 
 public sealed class StepSequencer
 {
-    // Grid dimensions
+    // Pattern dimensions
 
     public const int StepCount = 16;
-    public const int RowCount = 25;    // Two octaves, inclusive of the top note
-    public const int BaseNoteNumber = 48; // MIDI note number of row 0 (C3)
 
-    // Cell states. Accented cells get a higher priority so that voice stealing
-    // can be exercised from the UI.
-
-    public enum Cell : byte { Off = 0, On = 1, Accent = 2 }
+    // One step of the pattern. Neither value is clamped to a musical range: the
+    // point of entering them as numbers is to be able to try extremes.
+    public struct Step
+    {
+        public bool active;
+        public int noteNumber; // MIDI note number
+        public float length;   // In steps, so it follows the tempo
+    }
 
     // Public state
 
@@ -32,22 +42,42 @@ public sealed class StepSequencer
     // position by the lookahead, so the highlight matches what is audible.
     public int PlayingStep { get; private set; } = -1;
 
-    // Grid access
+    // Length of one step in seconds. Note lengths are expressed in steps, so
+    // they follow the tempo.
+    public float StepSeconds => 60.0f / math.max(Bpm, 1.0f) / 4.0f;
 
-    public Cell GetCell(int step, int row) => _cells[step * RowCount + row];
+    public StepSequencer() => Clear();
 
-    public void SetCell(int step, int row, Cell value)
-      => _cells[step * RowCount + row] = value;
+    // Pattern access
+
+    public Step GetStep(int index) => _steps[index];
+    public void SetStep(int index, Step step) => _steps[index] = step;
 
     public void Clear()
     {
-        System.Array.Clear(_cells, 0, _cells.Length);
+        for (var i = 0; i < StepCount; i++)
+            _steps[i] = new Step
+              { active = false, noteNumber = DefaultNoteNumber, length = 1.0f };
+
         PlayingStep = -1;
     }
 
-    // Frequency of a grid row in Hz (equal temperament, A4 = 440Hz).
-    public static float RowFrequency(int row)
-      => 440.0f * math.pow(2.0f, (BaseNoteNumber + row - 69) / 12.0f);
+    // Note number helpers
+
+    // Frequency of a MIDI note number in Hz (equal temperament, A4 = 440Hz).
+    public static float NoteFrequency(int noteNumber)
+      => 440.0f * math.pow(2.0f, (noteNumber - 69) / 12.0f);
+
+    static readonly string[] NoteNames =
+      { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+
+    // Written out for display next to the number. Handles note numbers outside
+    // the MIDI range, which the field is free to produce.
+    public static string NoteName(int noteNumber)
+    {
+        var octave = (int)math.floor(noteNumber / 12.0f) - 1;
+        return NoteNames[noteNumber - (octave + 1) * 12] + octave;
+    }
 
     // Transport
 
@@ -86,37 +116,34 @@ public sealed class StepSequencer
 
         while (_nextStepSample < horizon)
         {
-            var startSample = (long)_nextStepSample;
+            // Read the tempo fresh on every step, so a BPM change takes effect
+            // from the next step onwards without disturbing what is already
+            // scheduled.
+            var interval = 60.0 / math.max(Bpm, 1.0f) / 4.0 * sampleRate;
+            var step = _steps[_nextStep];
 
-            for (var row = 0; row < RowCount; row++)
+            if (step.active)
             {
-                var cell = GetCell(_nextStep, row);
-                if (cell == Cell.Off) continue;
-
                 var note = template;
-                note.startSample = startSample;
-                note.frequency = RowFrequency(row);
-                if (cell == Cell.Accent) note.priority = template.priority + 1;
+                note.startSample = (long)_nextStepSample;
+                note.frequency = NoteFrequency(step.noteNumber);
+                note.duration = step.length * StepSeconds;
                 output.Add(note);
             }
 
-            _scheduled.Enqueue((startSample, _nextStep));
+            _scheduled.Enqueue(((long)_nextStepSample, _nextStep));
 
-            // Read the tempo fresh on every step, so a BPM change takes effect
-            // from the next step onwards without disturbing what is already
-            // scheduled. Accumulating in double keeps the grid drift-free.
-            _nextStepSample += StepIntervalSamples(sampleRate);
+            // Accumulating in double keeps the grid drift-free.
+            _nextStepSample += interval;
             _nextStep = (_nextStep + 1) % StepCount;
         }
     }
 
-    // Number of samples per step. The grid is in sixteenth notes.
-    double StepIntervalSamples(int sampleRate)
-      => 60.0 / math.max(Bpm, 1.0f) / 4.0 * sampleRate;
-
     // Private members
 
-    readonly Cell[] _cells = new Cell[StepCount * RowCount];
+    const int DefaultNoteNumber = 60; // C4
+
+    readonly Step[] _steps = new Step[StepCount];
     readonly Queue<(long sample, int step)> _scheduled = new();
 
     bool _playing;
