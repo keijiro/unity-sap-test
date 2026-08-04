@@ -61,7 +61,9 @@ public sealed class SequencerApp : MonoBehaviour
         Sequencer = new StepSequencer();
         Synth = new FmSynth(MaxVoices);
 
-        SeedPattern();
+        // Pick up where the last session left off, and only fall back to a
+        // starting pattern when there is nothing stored.
+        if (!SequencerSettings.Load(this)) SeedPattern();
     }
 
     // PanelRenderer does not expose its root element as a property; it hands it
@@ -97,7 +99,13 @@ public sealed class SequencerApp : MonoBehaviour
         _ui?.Refresh();
     }
 
-    void OnDestroy() => Synth?.Dispose();
+    void OnDestroy()
+    {
+        // Runs both when play mode ends and when a built player quits.
+        if (Sequencer != null) SequencerSettings.Save(this);
+
+        Synth?.Dispose();
+    }
 
     // Private members
 
