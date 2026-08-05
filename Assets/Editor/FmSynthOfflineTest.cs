@@ -27,6 +27,7 @@ public static class FmSynthOfflineTest
         TestCarrierFrequency(log);
         TestCarrierHold(log);
         TestModulatorDecay(log);
+        TestPitchEnvelope(log);
         TestFeedbackBrightness(log);
         TestVoiceStealing(log);
         TestVoiceCancellation(log);
@@ -135,6 +136,55 @@ public static class FmSynthOfflineTest
 
         Check(log, "modulator: decays away, leaving a plain sine", early > late * 2.0f,
               $"brightness {early:F3} (onset) -> {late:F3} (tail)");
+    }
+
+    // The pitch envelope must bend the onset and then arrive exactly on the note
+    // frequency, in both directions.
+    //
+    // Measured with a sweep far slower than a kick's, because a kick's own pitch
+    // decay is over in fewer cycles than a zero crossing estimate needs. The
+    // steepness is checked separately below.
+    static void TestPitchEnvelope(StringBuilder log)
+    {
+        var down = Sustained(440.0f);
+        down.pitchSweep = 3.0f;  // Three octaves above the note at the onset
+        down.pitchDecay = 0.4f;
+
+        var up = down;
+        up.pitchSweep = -3.0f;   // And the same distance below it
+
+        var from = Seconds(0.005f); // Past the attack, so there is signal to read
+        var to = Seconds(0.045f);
+
+        var falling = Render(4, Seconds(0.5f), ScheduleOnce(down), out _);
+        var rising = Render(4, Seconds(0.5f), ScheduleOnce(up), out _);
+
+        var onset = EstimateFrequency(falling, from, to);
+        var onsetUp = EstimateFrequency(rising, from, to);
+        var settled = EstimateFrequency(falling, Seconds(0.3f), Seconds(0.45f));
+
+        Check(log, "pitch envelope: bends the onset up", onset > 900.0f,
+              $"onset={onset:F1}Hz");
+        Check(log, "pitch envelope: a negative sweep bends it down", onsetUp < 300.0f,
+              $"onset={onsetUp:F1}Hz");
+        Check(log, "pitch envelope: arrives at the note frequency",
+              math.abs(settled - 440.0f) < 5.0f, $"settled={settled:F1}Hz");
+
+        // Steepness, which is what separates a kick's thump from an audible
+        // sweep: with a kick's own setting the pitch has to be all but home a
+        // fifth of the way into the decay, leaving the rest of it inaudible.
+        // A gentler curve fails this by a wide margin, which is the point of
+        // measuring it: the shape is the sound here, not just the two numbers.
+        var kick = Sustained(880.0f); // High enough for 40ms to be many cycles
+        kick.pitchSweep = 2.0f;
+        kick.pitchDecay = 0.05f;
+
+        var render = Render(4, Seconds(0.3f), ScheduleOnce(kick), out _);
+        var rest = EstimateFrequency(render, Seconds(0.01f), Seconds(0.05f));
+
+        Check(log, "pitch envelope: steep enough to be home early in the decay",
+              math.abs(rest / 880.0f - 1.0f) < 0.05f,
+              $"over the last four fifths of the decay={rest:F1}Hz");
     }
 
     // Modulator feedback must add harmonics, i.e. make the tone brighter.

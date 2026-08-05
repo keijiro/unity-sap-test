@@ -126,6 +126,15 @@ sealed class SequencerUI
           FieldRow("Decay", () => _app.Patch.modulatorDecay,
                    v => _app.Patch.modulatorDecay = v)));
 
+        // The pitch envelope, which is what a kick is made of: a couple of
+        // octaves of sweep over a few tens of milliseconds. Sweep is signed, so a
+        // negative value bends up into the note instead of down onto it.
+        panel.Add(Group("Pitch",
+          FieldRow("Sweep", () => _app.Patch.pitchSweep,
+                   v => _app.Patch.pitchSweep = v),
+          FieldRow("Decay", () => _app.Patch.pitchDecay,
+                   v => _app.Patch.pitchDecay = v)));
+
         // The carrier's AR envelope plus the output level. Release also decides
         // how long a note holds on to its voice, so it feeds straight into the
         // stealing behaviour.
@@ -432,7 +441,7 @@ sealed class SequencerUI
         _statusLabel.style.color = LabelColor;
         container.Add(_statusLabel);
 
-        var hint = Bare(new Label("one note per step | note is a MIDI number, length is in steps | drag a caption to scrub it"));
+        var hint = Bare(new Label("one note per step | note is a MIDI number, length is in steps, pitch sweep is in octaves | drag a caption to scrub it"));
         hint.style.fontSize = 11;
         hint.style.color = HintColor;
         hint.style.marginLeft = 16;

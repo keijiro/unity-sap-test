@@ -29,6 +29,8 @@ sealed class SequencerSettings
     public float carrierAttack;
     public float carrierRelease;
     public float level;
+    public float pitchSweep;
+    public float pitchDecay;
 
     public Step[] steps;
 
@@ -54,6 +56,8 @@ sealed class SequencerSettings
         carrierAttack = patch.carrierAttack;
         carrierRelease = patch.carrierRelease;
         level = patch.level;
+        pitchSweep = patch.pitchSweep;
+        pitchDecay = patch.pitchDecay;
     }
 
     // Persistence
@@ -101,6 +105,8 @@ sealed class SequencerSettings
         carrierAttack = app.Patch.carrierAttack;
         carrierRelease = app.Patch.carrierRelease;
         level = app.Patch.level;
+        pitchSweep = app.Patch.pitchSweep;
+        pitchDecay = app.Patch.pitchDecay;
 
         steps = new Step[StepSequencer.StepCount];
 
@@ -123,6 +129,8 @@ sealed class SequencerSettings
         app.Patch.carrierAttack = carrierAttack;
         app.Patch.carrierRelease = carrierRelease;
         app.Patch.level = level;
+        app.Patch.pitchSweep = pitchSweep;
+        app.Patch.pitchDecay = pitchDecay;
 
         if (steps == null) return;
 

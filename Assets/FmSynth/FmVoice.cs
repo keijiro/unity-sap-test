@@ -44,8 +44,6 @@ struct FmVoice
     public void Render(NativeArray<float> mono, int frameCount, long bufferStart, float sampleRate)
     {
         var dt = 1.0f / sampleRate;
-        var carrierIncrement = note.frequency * dt; // The carrier is always 1:1
-        var modulatorIncrement = note.frequency * note.modulatorRatio * dt;
         var total = note.TotalDuration;
 
         for (var frame = 0; frame < frameCount; frame++)
@@ -56,6 +54,15 @@ struct FmVoice
 
             if (time < 0.0f) continue;          // Scheduled later in this buffer
             if (time >= total) { active = 0; return; }
+
+            // The pitch envelope moves the frequency while the note sounds, so
+            // the increments are per sample rather than hoisted out of the loop.
+            // Both operators follow it: the modulator is a ratio of the carrier,
+            // and keeping the two locked is what makes a sweep sound like one
+            // voice bending rather than two drifting apart.
+            var frequency = note.frequency * note.PitchScale(time);
+            var carrierIncrement = frequency * dt; // The carrier is always 1:1
+            var modulatorIncrement = frequency * note.modulatorRatio * dt;
 
             // Modulator with feedback, then the carrier phase-modulated by it.
             var mod = math.sin(TwoPi * _modulatorPhase +
