@@ -1,12 +1,23 @@
 using UnityEngine;
 using UnityEngine.UIElements;
 
+using Style = SapTest.UIStyle;
+
 namespace SapTest {
 
 // Builds the test sequencer UI in code.
 //
 // There is no UXML: the step list is generated anyway, and the surrounding
 // chrome is small enough that keeping it here avoids a second place to look.
+//
+// Every number is edited through a ValueBar and every switch through a
+// ValueToggle, so each parameter shows where it sits inside its useful range as
+// well as what it currently is. What that range is for each of them is decided
+// here; the controls themselves only know how to draw and work one.
+//
+// Colours and metrics come from UIStyle. Nothing in this file should be naming a
+// colour of its own: the point of that file is that the transport, the patch and
+// the step list all end up looking like one instrument.
 
 sealed class SequencerUI
 {
@@ -20,7 +31,7 @@ sealed class SequencerUI
         _app = app;
 
         Root = new VisualElement();
-        Root.style.backgroundColor = Background;
+        Root.style.backgroundColor = Style.Background;
         Root.style.flexGrow = 1;
         parent.Add(Root);
 
@@ -28,10 +39,12 @@ sealed class SequencerUI
         // content. Without it the rows get squeezed to zero height and overlap.
         var scroll = new ScrollView();
         scroll.style.flexGrow = 1;
+        StyleScroller(scroll.verticalScroller);
+        StyleScroller(scroll.horizontalScroller);
         Root.Add(scroll);
 
         var content = new VisualElement();
-        SetPadding(content, 12);
+        Style.SetPadding(content, 12);
         scroll.Add(content);
 
         content.Add(BuildTransport());
@@ -46,14 +59,24 @@ sealed class SequencerUI
     // Called every frame to reflect the playhead and the synth diagnostics.
     public void Refresh()
     {
-        _playButton.text = _app.Sequencer.IsPlaying ? "Stop" : "Play";
+        // The button carries the transport state as well as the action: lit while
+        // it is running, the way a transport usually reads. Only on the change,
+        // because assigning an inline style dirties the element whether or not the
+        // value is the one it already had.
+        var playing = _app.Sequencer.IsPlaying;
+        if (playing != _playing)
+        {
+            _playing = playing;
+            _playButton.text = playing ? "Stop" : "Play";
+            UpdatePlayButton();
+        }
 
-        var playing = _app.Sequencer.PlayingStep;
-        if (playing != _highlightedStep)
+        var step = _app.Sequencer.PlayingStep;
+        if (step != _highlightedStep)
         {
             if (_highlightedStep >= 0) HighlightStep(_highlightedStep, false);
-            if (playing >= 0) HighlightStep(playing, true);
-            _highlightedStep = playing;
+            if (step >= 0) HighlightStep(step, true);
+            _highlightedStep = step;
         }
 
         // Pull the controls back in line with the model, so edits made outside
@@ -75,30 +98,34 @@ sealed class SequencerUI
 
     VisualElement BuildTransport()
     {
-        var row = Row();
-        row.style.alignItems = Align.Center;
-        row.style.marginBottom = 10;
+        var panel = Panel();
 
-        _playButton = Bare(new Button(_app.TogglePlay) { text = "Play" });
-        _playButton.style.width = 70;
-        _playButton.style.height = 26;
-        _playButton.style.marginRight = 8;
+        var row = Style.Row();
+        row.style.alignItems = Align.Center;
+        panel.Add(row);
+
+        _playButton = TextButton("Play", _app.TogglePlay);
+        _playButton.style.marginRight = Style.Gap;
+
+        // Registered after the ones TextButton put on, so these have the last word
+        // on the border: the pointer must not rub out the lit state, and leaving
+        // the button must not rub out the pointer's.
+        _playButton.RegisterCallback<PointerEnterEvent>(_ => SetPlayHover(true));
+        _playButton.RegisterCallback<PointerLeaveEvent>(_ => SetPlayHover(false));
+
         row.Add(_playButton);
 
-        var clear = Bare(new Button(_app.Sequencer.Clear) { text = "Clear" });
-        clear.style.width = 70;
-        clear.style.height = 26;
+        var clear = TextButton("Clear", _app.Sequencer.Clear);
         clear.style.marginRight = 16;
         row.Add(clear);
 
-        var bpm = FieldRow("BPM", () => _app.Sequencer.Bpm, v => _app.Sequencer.Bpm = v);
+        // A tempo below a walking pace or above a drum machine's top speed is of
+        // no interest to the synth, so the bar covers the useful span and typing
+        // covers everything else.
+        row.Add(Bar("BPM", new ValueBar.Range(40.0f, 300.0f, digits: 1),
+                    () => _app.Sequencer.Bpm, v => _app.Sequencer.Bpm = v));
 
-        // No trailing margin here: this row centres its children, and the gap
-        // meant for stacked field lines would push the caption off the buttons.
-        bpm.style.marginBottom = 0;
-        row.Add(bpm);
-
-        return row;
+        return panel;
     }
 
     // The patch, minus the three values the step list decides: pitch, start
@@ -110,59 +137,57 @@ sealed class SequencerUI
     // is scheduled, so edits only affect notes started from then on.
     VisualElement BuildTimbre()
     {
-        var panel = new VisualElement();
-        panel.style.flexShrink = 0;
-        panel.style.marginBottom = 8;
+        var panel = Panel();
 
         // Everything that colours the tone. The modulation depth decays away on
-        // its own, so this row is entirely the modulator's business.
+        // its own, so this row is entirely the modulator's business. Both depths
+        // are in radians, and a handful of them is already well past the point
+        // where the spectrum stops being recognizable as two operators.
         panel.Add(Group("Modulator",
-          FieldRow("Ratio", () => _app.Patch.modulatorRatio,
-                   v => _app.Patch.modulatorRatio = v),
-          FieldRow("Index", () => _app.Patch.modulationIndex,
-                   v => _app.Patch.modulationIndex = v),
-          FieldRow("Feedback", () => _app.Patch.feedback,
-                   v => _app.Patch.feedback = v),
-          FieldRow("Decay", () => _app.Patch.modulatorDecay,
-                   v => _app.Patch.modulatorDecay = v)));
+          Bar("Ratio", ValueBar.Amount(16.0f), () => _app.Patch.modulatorRatio,
+              v => _app.Patch.modulatorRatio = v),
+          Bar("Index", ValueBar.Amount(20.0f), () => _app.Patch.modulationIndex,
+              v => _app.Patch.modulationIndex = v),
+          Bar("Feedback", ValueBar.Amount(8.0f), () => _app.Patch.feedback,
+              v => _app.Patch.feedback = v),
+          Bar("Decay", ValueBar.Seconds(2.0f), () => _app.Patch.modulatorDecay,
+              v => _app.Patch.modulatorDecay = v)));
 
         // The pitch envelope, which is what a kick is made of: a couple of
         // octaves of sweep over a few tens of milliseconds. Sweep is signed, so a
-        // negative value bends up into the note instead of down onto it.
+        // negative value bends up into the note instead of down onto it, and its
+        // bar accordingly grows out of the middle rather than up from zero.
         panel.Add(Group("Pitch",
-          FieldRow("Sweep", () => _app.Patch.pitchSweep,
-                   v => _app.Patch.pitchSweep = v),
-          FieldRow("Decay", () => _app.Patch.pitchDecay,
-                   v => _app.Patch.pitchDecay = v)));
+          Bar("Sweep", ValueBar.Signed(4.0f), () => _app.Patch.pitchSweep,
+              v => _app.Patch.pitchSweep = v),
+          Bar("Decay", ValueBar.Seconds(0.5f), () => _app.Patch.pitchDecay,
+              v => _app.Patch.pitchDecay = v)));
 
         // The carrier's AR envelope plus the output level. Release also decides
         // how long a note holds on to its voice, so it feeds straight into the
-        // stealing behaviour.
+        // stealing behaviour, which is why its bar reaches further than anything
+        // musical needs.
         panel.Add(Group("Note",
-          FieldRow("Attack", () => _app.Patch.carrierAttack,
-                   v => _app.Patch.carrierAttack = v),
-          FieldRow("Release", () => _app.Patch.carrierRelease,
-                   v => _app.Patch.carrierRelease = v),
-          FieldRow("Level", () => _app.Patch.level,
-                   v => _app.Patch.level = v)));
+          Bar("Attack", ValueBar.Seconds(1.0f), () => _app.Patch.carrierAttack,
+              v => _app.Patch.carrierAttack = v),
+          Bar("Release", ValueBar.Seconds(4.0f), () => _app.Patch.carrierRelease,
+              v => _app.Patch.carrierRelease = v),
+          Bar("Level", ValueBar.Amount(1.0f), () => _app.Patch.level,
+              v => _app.Patch.level = v)));
+
+        // The last row carries the panel's bottom padding, so its own trailing
+        // gap would double it.
+        panel[panel.childCount - 1].style.marginBottom = 0;
 
         return panel;
     }
 
-    // A titled row of captioned fields.
+    // A titled row of captioned bars.
     static VisualElement Group(string title, params VisualElement[] fields)
     {
-        var row = Row();
-
-        var caption = Bare(new Label(title));
-        caption.style.fontSize = 11;
-        caption.style.color = GroupColor;
-        caption.style.unityFontStyleAndWeight = FontStyle.Bold;
-        caption.style.width = LabelColumn;
-        caption.style.height = FieldHeight; // Same box as a field line
-        caption.style.flexShrink = 0;
-        caption.style.unityTextAlign = TextAnchor.MiddleLeft;
-        row.Add(caption);
+        var row = Style.Row();
+        row.style.marginBottom = 4;
+        row.Add(Title(title, LabelColumn));
 
         // The fields wrap inside their own container rather than in the row, so a
         // line that does not fit starts at the label column instead of dropping
@@ -175,7 +200,18 @@ sealed class SequencerUI
         wrapped.style.flexWrap = Wrap.Wrap;
         wrapped.style.flexGrow = 1;
         wrapped.style.flexShrink = 1;
-        foreach (var field in fields) wrapped.Add(field);
+
+        // Spacing is the group's business rather than each field's: a wrapped
+        // line needs the gap below it as much as the one beside it. The last
+        // field goes without, so the panel's padding is the only thing between it
+        // and the edge.
+        for (var i = 0; i < fields.Length; i++)
+        {
+            if (i < fields.Length - 1) fields[i].style.marginRight = Style.Gap;
+            fields[i].style.marginBottom = 4;
+            wrapped.Add(fields[i]);
+        }
+
         row.Add(wrapped);
 
         return row;
@@ -183,81 +219,89 @@ sealed class SequencerUI
 
     // The step list: one row per step, holding whether it sounds, its MIDI note
     // number and its length. One note per step, so there is nothing to enter as a
-    // chord. Both values are typed in rather than dragged, so nothing caps them
-    // at a musically sensible range.
+    // chord.
     //
     // Laid out as two banks of eight. One column of sixteen would put a third of
     // the pattern below the fold while leaving more than half the width unused.
     VisualElement BuildSteps()
     {
-        var row = Row();
+        var panel = Panel();
+
+        var row = Style.Row();
+        panel.Add(row);
+
         const int half = StepSequencer.StepCount / 2;
 
-        row.Add(BuildStepColumn(0, half));
+        var left = BuildStepColumn(0, half);
+        left.style.marginRight = 24;
+        row.Add(left);
+
+        // The second bank runs up against the panel's padding, so it needs no gap
+        // of its own; one there would sit the whole list left of centre.
         row.Add(BuildStepColumn(half, StepSequencer.StepCount));
 
-        return row;
+        return panel;
     }
 
     VisualElement BuildStepColumn(int from, int to)
     {
         var column = new VisualElement();
         column.style.flexShrink = 0;
-        column.style.marginRight = 24;
 
         column.Add(BuildStepHeader());
 
         for (var step = from; step < to; step++) column.Add(BuildStepRow(step));
+
+        // As in the patch panel, the panel's own padding closes the column off.
+        column[column.childCount - 1].style.marginBottom = 0;
 
         return column;
     }
 
     VisualElement BuildStepHeader()
     {
-        var row = Row();
+        var row = Style.Row();
         row.style.alignItems = Align.Center;
         row.style.marginBottom = 4;
 
+        // The same inset the rows carry for their highlight, or every header sits
+        // a few pixels left of the column it names.
+        row.style.paddingLeft = StepRowPadding;
+        row.style.paddingRight = StepRowPadding;
+
         // Widths have to match each column's full footprint, trailing gap
         // included, or the headers drift left of what they label.
-        row.Add(HeaderLabel("#", StepNumberWidth + ToggleWidth + FieldGap));
-        row.Add(HeaderLabel("Note", FieldWidth + FieldGap + NoteNameWidth + FieldGap));
-        row.Add(HeaderLabel("Length", FieldWidth));
+        row.Add(Title("#", StepNumberWidth + ToggleWidth + Style.Gap));
+        row.Add(Title("Note", ValueBar.BoxWidth + Style.Gap));
+        row.Add(Title("Length", ValueBar.BoxWidth));
 
         return row;
     }
 
-    static Label HeaderLabel(string text, float width)
-    {
-        var label = Bare(new Label(text));
-        label.style.width = width;
-        label.style.fontSize = 11;
-        label.style.color = GroupColor;
-        label.style.unityFontStyleAndWeight = FontStyle.Bold;
-        label.style.flexShrink = 0;
-        return label;
-    }
-
     VisualElement BuildStepRow(int step)
     {
-        var row = Row();
+        var row = Style.Row();
         row.style.alignItems = Align.Center;
-        row.style.height = FieldHeight;
+        row.style.height = Style.RowHeight;
         row.style.marginBottom = 2;
 
-        var number = Bare(new Label($"{step + 1:00}"));
+        // The row is the playhead's, so its highlight has to reach past the
+        // controls on it rather than stopping at the last one.
+        Style.SetRadius(row, Style.CornerRadius);
+        row.style.paddingLeft = StepRowPadding;
+        row.style.paddingRight = StepRowPadding;
+
+        var number = Style.Bare(new Label($"{step + 1:00}"));
         number.style.width = StepNumberWidth;
-        number.style.fontSize = 10;
-        number.style.color = LabelColor;
+        number.style.fontSize = Style.FontSize;
+        number.style.color = Style.Hint;
         number.style.flexShrink = 0;
         row.Add(number);
 
         // Whether the step sounds at all, which is how rests are entered.
-        var active = Bare(new Toggle { value = _app.Sequencer.GetStep(step).active });
-        active.style.width = ToggleWidth;
-        active.style.height = FieldHeight;
-        active.style.marginRight = FieldGap;
-        active.style.flexShrink = 0;
+        var active = new ValueToggle(ToggleWidth);
+        active.style.marginRight = Style.Gap;
+        active.SetValueWithoutNotify(_app.Sequencer.GetStep(step).active);
         active.RegisterValueChangedCallback(e =>
         {
             var s = _app.Sequencer.GetStep(step);
@@ -274,238 +318,249 @@ sealed class SequencerUI
         });
         row.Add(active);
 
-        // The MIDI note number, with the note it spells out shown beside it.
-        row.Add(NoteNumberField(step));
+        // The note, previewed as it changes so that scrubbing the pitch is
+        // audible rather than something to press Play to hear.
+        var note = Bar(null, NoteRange,
+                       () => _app.Sequencer.GetStep(step).noteNumber,
+                       v =>
+                       {
+                           var s = _app.Sequencer.GetStep(step);
+                           s.noteNumber = Mathf.RoundToInt(v);
+                           _app.Sequencer.SetStep(step, s);
+                           _app.PlayPreview(step);
+                       });
+        note.style.marginRight = Style.Gap;
+        row.Add(note);
 
-        row.Add(NumberField(() => _app.Sequencer.GetStep(step).length,
-                            v => { var s = _app.Sequencer.GetStep(step); s.length = v;
-                                   _app.Sequencer.SetStep(step, s); }));
+        row.Add(Bar(null, LengthRange,
+                    () => _app.Sequencer.GetStep(step).length,
+                    v =>
+                    {
+                        var s = _app.Sequencer.GetStep(step);
+                        s.length = v;
+                        _app.Sequencer.SetStep(step, s);
+                    }));
 
         _stepRows[step] = row;
         return row;
     }
 
-    VisualElement NoteNumberField(int step)
+    // The diagnostics and, under them, what the controls do. Stacked rather than
+    // laid out on one line: together they are wider than a small Game view, and
+    // wrapped in a row they turn into a paragraph with the second half indented by
+    // whatever gap separated them.
+    VisualElement BuildStatus()
     {
-        var container = Row();
-        container.style.alignItems = Align.Center;
-        container.style.marginRight = FieldGap;
+        var container = new VisualElement();
+        container.style.flexShrink = 0;
+        container.style.marginBottom = 10;
+        container.style.paddingLeft = 2;
 
-        var name = Bare(new Label());
-        name.style.width = NoteNameWidth;
-        name.style.fontSize = 11;
-        name.style.color = ValueColor;
-        name.style.flexShrink = 0;
-        name.style.marginLeft = FieldGap;
+        _statusLabel = Style.Bare(new Label());
+        _statusLabel.style.fontSize = Style.FontSize;
+        _statusLabel.style.color = Style.Label;
+        container.Add(_statusLabel);
 
-        var field = NumericField(new IntegerField
-          { value = _app.Sequencer.GetStep(step).noteNumber });
-
-        field.RegisterValueChangedCallback(e =>
-        {
-            var s = _app.Sequencer.GetStep(step);
-            s.noteNumber = e.newValue;
-            _app.Sequencer.SetStep(step, s);
-
-            name.text = StepSequencer.NoteName(e.newValue);
-            _app.PlayPreview(step);
-        });
-
-        _syncs.Add(() =>
-        {
-            var current = _app.Sequencer.GetStep(step).noteNumber;
-            if (field.value == current) return;
-
-            field.SetValueWithoutNotify(current);
-            name.text = StepSequencer.NoteName(current);
-        });
-
-        name.text = StepSequencer.NoteName(field.value);
-
-        container.Add(field);
-        container.Add(name);
+        container.Add(Hint("one note per step | note is a MIDI number, " +
+                           "length is in steps, pitch sweep is in octaves"));
+        container.Add(Hint("drag a bar right or up to raise it, hold shift for " +
+                           "fine, double-click to type a value"));
 
         return container;
+    }
+
+    static Label Hint(string text)
+    {
+        var hint = Style.Bare(new Label(text));
+        hint.style.fontSize = Style.FontSize;
+        hint.style.color = Style.Hint;
+        hint.style.marginTop = 3;
+
+        // So a Game view narrower than the line breaks it instead of cutting a
+        // word in half at the edge.
+        hint.style.whiteSpace = WhiteSpace.Normal;
+
+        return hint;
     }
 
     // Interaction
 
+    // Clear rather than the panel's own colour, so the panel shows through and
+    // there is only one place the background is decided.
     void HighlightStep(int step, bool on)
-      => _stepRows[step].style.backgroundColor = on ? StepHighlight : Background;
+      => _stepRows[step].style.backgroundColor = on ? Style.Playing : Color.clear;
+
+    void SetPlayHover(bool on)
+    {
+        _playHover = on;
+        UpdatePlayButton();
+    }
+
+    // Lit while the transport runs. The border goes up with the fill, which would
+    // otherwise swallow a hairline that dark and leave this the one control on
+    // screen without an outline.
+    void UpdatePlayButton()
+    {
+        _playButton.style.backgroundColor = _playing ? Style.Accent : Style.Control;
+
+        Style.SetBorderColor(_playButton,
+          _playHover ? Style.ControlHover :
+          _playing ? Style.AccentBright : Style.ControlBorder);
+    }
 
     // Element helpers
 
-    // Rows must not shrink: in a column that is taller than its container, the
-    // default flex-shrink collapses them and the content overlaps.
-    static VisualElement Row()
+    // A block of controls on its own slightly lighter background, so the UI reads
+    // as a few groups of related things rather than one field of rows.
+    static VisualElement Panel()
     {
-        var row = new VisualElement();
-        row.style.flexDirection = FlexDirection.Row;
-        row.style.alignItems = Align.FlexStart;
-        row.style.flexShrink = 0;
-        return row;
+        var panel = new VisualElement();
+        panel.style.backgroundColor = Style.Panel;
+        panel.style.flexShrink = 0;
+        panel.style.alignSelf = Align.FlexStart; // Only as wide as its contents
+        panel.style.marginBottom = 10;
+        Style.SetPadding(panel, Style.PanelPadding);
+        Style.SetRadius(panel, Style.PanelRadius);
+        return panel;
     }
 
-    // Shared sizing for every numeric field.
-    //
-    // The theme dresses a field for a 14px font with 10px of padding inside its
-    // input element, which a row this short crushes to a couple of pixels of text.
-    // Both come down to match the labels around them.
-    static T NumericField<T>(T field) where T : VisualElement
+    // A group title or a column header: the same small bold caption either way.
+    static Label Title(string text, float width)
     {
-        Bare(field);
-        field.style.height = FieldHeight;
-        field.style.flexShrink = 0;
-        field.style.fontSize = FieldFontSize;
-
-        // Two children at most: the field's own label, present only when it was
-        // given one, and the input element the text lives in.
-        foreach (var child in field.Children())
-        {
-            SetMargin(child, 0.0f);
-            child.style.flexShrink = 0;
-            child.style.fontSize = FieldFontSize;
-
-            if (child is Label caption)
-            {
-                SetPadding(caption, 0.0f);
-                caption.style.width = CaptionWidth;
-                caption.style.minWidth = CaptionWidth;
-                caption.style.color = LabelColor;
-                caption.style.unityTextAlign = TextAnchor.MiddleLeft;
-            }
-            else
-            {
-                SetPadding(child, 2.0f);
-                child.style.paddingLeft = 5.0f;
-                child.style.width = FieldWidth;
-            }
-        }
-
-        return field;
+        var label = Style.Bare(new Label(text));
+        label.style.width = width;
+        label.style.height = Style.ControlHeight;
+        label.style.fontSize = Style.FontSize;
+        label.style.color = Style.Title;
+        label.style.unityFontStyleAndWeight = FontStyle.Bold;
+        label.style.unityTextAlign = TextAnchor.MiddleLeft;
+        label.style.flexShrink = 0;
+        return label;
     }
 
-    // A bare float entry field, used for a step's note length. It has no label,
-    // so unlike the captioned fields there is nothing to drag on.
-    VisualElement NumberField(System.Func<float> get, System.Action<float> set)
+    // A transport button, dressed as the same box as everything else on the row.
+    static Button TextButton(string text, System.Action action)
     {
-        var field = NumericField(new FloatField { value = get() });
+        var button = Style.Bare(new Button(action) { text = text });
+        button.style.width = 58;
+        button.style.height = Style.ControlHeight;
+        button.style.flexShrink = 0;
+        button.style.fontSize = Style.FontSize;
+        button.style.color = Style.Value;
+        Style.SetPadding(button, 0.0f);
+        Style.Box(button, Style.Control);
 
-        field.RegisterValueChangedCallback(e => set(e.newValue));
+        // The theme's own hover and active colours would show through as a
+        // different grey, so the box takes those over as well.
+        button.RegisterCallback<PointerEnterEvent>(
+          _ => Style.SetBorderColor(button, Style.ControlHover));
+        button.RegisterCallback<PointerLeaveEvent>(
+          _ => Style.SetBorderColor(button, Style.ControlBorder));
 
-        _syncs.Add(() =>
-        {
-            var current = get();
-            if (field.value != current) field.SetValueWithoutNotify(current);
-        });
-
-        return field;
+        return button;
     }
 
-    // A captioned float entry field, used for the patch parameters.
-    //
-    // The caption is the field's own label rather than a separate one next to it.
-    // TextValueField attaches a FieldMouseDragger to its label, so giving the
-    // field a label of its own is what makes the value scrubbable by dragging
-    // across the caption, the way an Inspector field behaves. Note that this only
-    // works while isDelayed is off; with it on the drag produces no change at all.
+    // One parameter, as a bar that shows where it sits, scrubs on a drag and
+    // takes a typed value on a double click. Pass a null caption where a column
+    // header already names the value.
     //
     // The parameter is passed as a getter/setter pair rather than a value, so the
     // control can also follow the model when it is changed from elsewhere.
-    VisualElement FieldRow(string label, System.Func<float> get, System.Action<float> set)
+    ValueBar Bar(string caption, in ValueBar.Range range,
+                 System.Func<float> get, System.Action<float> set)
     {
-        var field = NumericField(new FloatField(label) { value = get() });
-        field.style.marginRight = FieldGap;
-        field.style.marginBottom = 4;
-
-        field.RegisterValueChangedCallback(e => set(e.newValue));
+        var bar = new ValueBar(caption, range);
+        bar.SetValueWithoutNotify(get());
+        bar.RegisterValueChangedCallback(e => set(e.newValue));
 
         _syncs.Add(() =>
         {
             var current = get();
-            if (field.value != current) field.SetValueWithoutNotify(current);
+            if (bar.value != current) bar.SetValueWithoutNotify(current);
         });
 
-        return field;
+        return bar;
     }
 
-    VisualElement BuildStatus()
+    // The scrollbars, which are the last thing the default theme still draws in
+    // this UI: a light track with a raised dragger and a button at each end.
+    // Reduced to a dark groove and a plain thumb.
+    static void StyleScroller(Scroller scroller)
     {
-        var container = Row();
-        container.style.alignItems = Align.Center;
-        container.style.flexWrap = Wrap.Wrap;
-        container.style.marginBottom = 8;
+        var vertical = scroller.direction == SliderDirection.Vertical;
 
-        _statusLabel = Bare(new Label());
-        _statusLabel.style.fontSize = 11;
-        _statusLabel.style.color = LabelColor;
-        container.Add(_statusLabel);
+        scroller.style.backgroundColor = Color.clear;
+        Style.SetBorderWidth(scroller, 0.0f);
 
-        var hint = Bare(new Label("one note per step | note is a MIDI number, length is in steps, pitch sweep is in octaves | drag a caption to scrub it"));
-        hint.style.fontSize = 11;
-        hint.style.color = HintColor;
-        hint.style.marginLeft = 16;
-        container.Add(hint);
+        // The theme sizes a scrollbar for a mouse in a full editor window, which
+        // beside 20 unit controls is a slab.
+        if (vertical)
+            scroller.style.width = ScrollbarThickness;
+        else
+            scroller.style.height = ScrollbarThickness;
 
-        return container;
+        // Nobody scrolls a list this short one line at a time.
+        scroller.lowButton.style.display = DisplayStyle.None;
+        scroller.highButton.style.display = DisplayStyle.None;
+
+        var slider = scroller.slider;
+        Style.SetMargin(slider, 0.0f);
+
+        var tracker = slider.Q("unity-tracker");
+        if (tracker != null)
+        {
+            tracker.style.backgroundColor = Style.Control;
+            Style.SetBorderWidth(tracker, 0.0f);
+            Style.SetRadius(tracker, Style.CornerRadius);
+        }
+
+        var dragger = slider.Q("unity-dragger");
+        if (dragger == null) return;
+
+        dragger.style.backgroundColor = Style.Scrollbar;
+        Style.SetBorderWidth(dragger, 0.0f);
+        Style.SetRadius(dragger, Style.CornerRadius);
+        Style.SetMargin(dragger, 2.0f);
+
+        // The theme gives the thumb a width of its own, which a narrower scroller
+        // does not talk it out of.
+        if (vertical)
+            dragger.style.width = ScrollbarThickness - 4.0f;
+        else
+            dragger.style.height = ScrollbarThickness - 4.0f;
     }
 
-    // The default theme gives Label a top margin and vertical padding, and Button,
-    // Toggle and the numeric fields a margin on every side. Everything here is positioned by
-    // hand, so those defaults have to go: left over on a Label they push the text
-    // out of line with the control it labels, and they inflate every row by the
-    // same amount.
-    static T Bare<T>(T element) where T : VisualElement
-    {
-        SetMargin(element, 0.0f);
-        if (element is Label) SetPadding(element, 0.0f);
-        return element;
-    }
+    // Step parameter ranges
 
-    static void SetMargin(VisualElement element, float value)
-      => (element.style.marginLeft, element.style.marginRight,
-          element.style.marginTop, element.style.marginBottom) =
-         (value, value, value, value);
+    // A MIDI note number, read out as the note it spells so that the pitch is
+    // legible without having to count semitones. Dragging is limited to a
+    // musically useful span, which is what makes a semitone a few pixels of
+    // travel rather than one; a number from outside it can still be typed.
+    static readonly ValueBar.Range NoteRange =
+      ValueBar.Integer(24.0f, 108.0f,
+                       v => $"{Mathf.RoundToInt(v)} {StepSequencer.NoteName(Mathf.RoundToInt(v))}");
 
-    static void SetPadding(VisualElement element, float value)
-      => (element.style.paddingLeft, element.style.paddingRight,
-          element.style.paddingTop, element.style.paddingBottom) =
-         (value, value, value, value);
+    // A note length in steps. Dragging lands on sixteenths of a bar, since that
+    // is where a length either fits the grid or deliberately overlaps the next
+    // step; anything in between is a typed value.
+    static readonly ValueBar.Range LengthRange = ValueBar.Amount(8.0f, snap: 0.25f);
 
     // Metrics
 
-    // Shared width of the leading label column, so the group titles line up with
+    // Shared width of the leading title column, so the group titles line up with
     // the transport buttons above them.
     const float LabelColumn = 76.0f;
 
-    const float CaptionWidth = 56.0f;
-    const float FieldWidth = 64.0f;
-    const float FieldGap = 6.0f;
-
     const float StepNumberWidth = 20.0f;
 
-    // The theme's checkmark is 24 wide, and anything narrower makes it overhang.
-    const float ToggleWidth = 24.0f;
+    // Square, which is what a step on and off wants to be.
+    const float ToggleWidth = 20.0f;
 
-    const float NoteNameWidth = 34.0f;
+    // How far a step row is inset, so its highlight has an edge either side of the
+    // controls rather than running straight into them.
+    const float StepRowPadding = 4.0f;
 
-    // Matches the labels, so a value and its caption look like one line of text.
-    const float FieldFontSize = 11.0f;
-
-    // Fields, like sliders, need a definite height or their inner input container
-    // resolves to zero. This matches the theme's own min-height, which would
-    // override anything smaller anyway; every box on a row is pinned to it so the
-    // captions line up.
-    const float FieldHeight = 24.0f;
-
-    // Colors
-
-    static readonly Color Background = new Color(0.11f, 0.11f, 0.13f);
-    static readonly Color StepHighlight = new Color(0.20f, 0.26f, 0.22f);
-    static readonly Color LabelColor = new Color(0.78f, 0.78f, 0.82f);
-    static readonly Color GroupColor = new Color(0.62f, 0.66f, 0.74f);
-    static readonly Color ValueColor = new Color(0.55f, 0.85f, 0.95f);
-    static readonly Color HintColor = new Color(0.5f, 0.5f, 0.55f);
+    const float ScrollbarThickness = 10.0f;
 
     // Private members
 
@@ -517,6 +572,8 @@ sealed class SequencerUI
 
     Button _playButton;
     Label _statusLabel;
+    bool _playing;
+    bool _playHover;
     int _highlightedStep = -1;
 }
 
